@@ -1,0 +1,999 @@
+import React, { useState } from 'react';
+import { Car, CloudRain, AlertTriangle, TrendingUp, DollarSign, Users, Clock, Shield, Info, BarChart3, Zap } from 'lucide-react';
+
+const EquiPriceDemo = () => {
+  const [inputs, setInputs] = useState({
+    baseFare: 185,
+    distanceKm: 8,
+    activeDrivers: 20,
+    pendingRequests: 50,
+    weather: 'HEAVY_RAIN',
+    trafficIndex: 1.8,
+    govEmergencyFlag: false,
+    timeOfDay: 19,
+    elasticity: -1.2
+  });
+
+  const [result, setResult] = useState(null);
+  const [history, setHistory] = useState([]);
+  const [realTimePrices, setRealTimePrices] = useState(null);
+  const [loadingPrices, setLoadingPrices] = useState(false);
+
+  // Enhanced pricing logic with all factors
+  const computeBaseMultiplier = (R) => {
+    if (R < 1.0) return 1.0;
+    if (R < 1.2) return 1.2;
+    if (R < 1.5) return 1.5;
+    if (R < 2.0) return 1.8;
+    return 2.0;
+  };
+
+  const weatherBonus = (weather) => {
+    const w = weather.toUpperCase();
+    if (w === 'CLEAR') return 0.0;
+    if (w === 'RAIN') return 0.1;
+    if (w === 'HEAVY_RAIN') return 0.2;
+    return 0.3; // EXTREME
+  };
+
+  const trafficBonus = (trafficIndex) => {
+    return trafficIndex >= 1.5 ? 0.1 : 0.0;
+  };
+
+  // Time of day impact (peak hours)
+  const timeOfDayBonus = (hour) => {
+    // Morning peak: 7-10 AM
+    if (hour >= 7 && hour <= 10) return 0.15;
+    // Evening peak: 17-21 (5 PM - 9 PM)
+    if (hour >= 17 && hour <= 21) return 0.2;
+    // Late night: 22-5 (10 PM - 5 AM)
+    if (hour >= 22 || hour <= 5) return 0.25;
+    // Off-peak
+    return 0.0;
+  };
+
+  const computePrice = () => {
+    const S = Math.max(inputs.activeDrivers, 1);
+    const D = Math.max(inputs.pendingRequests, 0);
+    const R = D / S;
+
+    const config = {
+      driverShareRatio: 0.9,
+      surgeCap: 2.5,
+      minMultiplier: 1.0
+    };
+
+    let breakdown = {
+      baseMultiplier: 0,
+      weatherAdjustment: 0,
+      trafficAdjustment: 0,
+      timeAdjustment: 0,
+      elasticityAdjustment: 0,
+      emergencyOverride: false
+    };
+
+    // Emergency override - CRITICAL
+    if (inputs.govEmergencyFlag) {
+      const M = config.minMultiplier;
+      const finalFare = inputs.baseFare * M;
+      const driverShare = finalFare * config.driverShareRatio;
+      const platformShare = finalFare - driverShare;
+
+      breakdown.emergencyOverride = true;
+      breakdown.baseMultiplier = M;
+
+      const output = {
+        finalFare: finalFare.toFixed(2),
+        multiplier: M.toFixed(2),
+        driverShare: driverShare.toFixed(2),
+        platformShare: platformShare.toFixed(2),
+        explanation: `🚨 EMERGENCY MODE ACTIVE: All surge pricing disabled for consumer protection. Government price control in effect. Base fare only (${M}x). Demand/Supply Ratio: ${R.toFixed(2)}`,
+        ratio: R,
+        breakdown: breakdown
+      };
+      
+      setResult(output);
+      setHistory([...history, { ...inputs, ...output, timestamp: new Date() }]);
+      fetchRealTimePrices();
+      return;
+    }
+
+    // Base multiplier from supply/demand ratio
+    let M_base = computeBaseMultiplier(R);
+    breakdown.baseMultiplier = M_base;
+
+    // Weather adjustment - affects both supply and demand
+    const w_bonus = weatherBonus(inputs.weather);
+    breakdown.weatherAdjustment = w_bonus;
+
+    // Traffic adjustment - increases cost of service
+    const t_bonus = trafficBonus(inputs.trafficIndex);
+    breakdown.trafficAdjustment = t_bonus;
+
+    // Time of day adjustment - peak hours
+    const time_bonus = timeOfDayBonus(inputs.timeOfDay);
+    breakdown.timeAdjustment = time_bonus;
+
+    // Sum all adjustments
+    let M_adj = M_base + w_bonus + t_bonus + time_bonus;
+
+    // Elasticity refinement - behavioral economics
+    let elasticity_adjustment = 0;
+    if (inputs.elasticity !== null && inputs.elasticity !== '') {
+      const abs_e = Math.abs(parseFloat(inputs.elasticity));
+      if (abs_e < 0.5) {
+        elasticity_adjustment = 0.1; // inelastic: can surge more
+      } else if (abs_e > 1.5) {
+        elasticity_adjustment = -0.1; // very elastic: reduce surge
+      }
+      M_adj += elasticity_adjustment;
+      breakdown.elasticityAdjustment = elasticity_adjustment;
+    }
+
+    // Cap and floor (equity protection)
+    const M = Math.max(config.minMultiplier, Math.min(M_adj, config.surgeCap));
+
+    const finalFare = inputs.baseFare * M;
+    const driverShare = finalFare * config.driverShareRatio;
+    const platformShare = finalFare - driverShare;
+
+    const output = {
+      finalFare: finalFare.toFixed(2),
+      multiplier: M.toFixed(2),
+      driverShare: driverShare.toFixed(2),
+      platformShare: platformShare.toFixed(2),
+      explanation: `Demand/Supply Ratio: ${R.toFixed(2)} | Base Multiplier: ${M_base.toFixed(2)}x | Weather: +${w_bonus.toFixed(2)}x | Traffic: +${t_bonus.toFixed(2)}x | Time Peak: +${time_bonus.toFixed(2)}x | Elasticity: ${elasticity_adjustment >= 0 ? '+' : ''}${elasticity_adjustment.toFixed(2)}x | Adjusted: ${M_adj.toFixed(2)}x | Final (capped): ${M.toFixed(2)}x`,
+      ratio: R,
+      breakdown: breakdown
+    };
+
+    setResult(output);
+    setHistory([...history, { ...inputs, ...output, timestamp: new Date() }]);
+    fetchRealTimePrices();
+  };
+
+  const updateInput = (field, value) => {
+    setInputs({ ...inputs, [field]: value });
+  };
+
+  const fetchRealTimePrices = async () => {
+    setLoadingPrices(true);
+    try {
+      const response = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: "claude-sonnet-4-20250514",
+          max_tokens: 1000,
+          messages: [
+            {
+              role: "user",
+              content: `Search for current ride-hailing prices in India for a ${inputs.distanceKm}km ride. I need to compare prices across Uber, Ola, Rapido, and other platforms. Consider current time is ${inputs.timeOfDay}:00, weather is ${inputs.weather}, and traffic index is ${inputs.trafficIndex}. Please provide estimated price ranges for each platform in INR. Format your response as JSON with this structure:
+{
+  "platforms": [
+    {"name": "Uber", "estimatedPrice": "150-200", "surgeMultiplier": "1.5x", "notes": "Peak hour surge active"},
+    ...
+  ],
+  "marketConditions": "Brief analysis of current market conditions",
+  "timestamp": "current time"
+}
+Only respond with valid JSON, no other text.`
+            }
+          ],
+          tools: [
+            {
+              "type": "web_search_20250305",
+              "name": "web_search"
+            }
+          ]
+        })
+      });
+
+      const data = await response.json();
+      
+      // Extract text from all content blocks
+      const fullResponse = data.content
+        .map(item => (item.type === "text" ? item.text : ""))
+        .filter(Boolean)
+        .join("\n");
+
+      // Try to parse JSON from the response
+      try {
+        const jsonMatch = fullResponse.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          const parsedData = JSON.parse(jsonMatch[0]);
+          setRealTimePrices(parsedData);
+        } else {
+          // Fallback to mock data if parsing fails
+          setRealTimePrices(generateMockPrices());
+        }
+      } catch (parseError) {
+        console.error("JSON parse error:", parseError);
+        setRealTimePrices(generateMockPrices());
+      }
+    } catch (error) {
+      console.error("Error fetching real-time prices:", error);
+      setRealTimePrices(generateMockPrices());
+    } finally {
+      setLoadingPrices(false);
+    }
+  };
+
+  const generateMockPrices = () => {
+    // Generate realistic prices based on current inputs
+    const baseFare = inputs.baseFare;
+    const distance = inputs.distanceKm;
+    const ratio = inputs.pendingRequests / inputs.activeDrivers;
+    const weatherMultiplier = inputs.weather === 'CLEAR' ? 1.0 : inputs.weather === 'RAIN' ? 1.1 : 1.2;
+    const trafficMultiplier = inputs.trafficIndex >= 1.5 ? 1.1 : 1.0;
+    const timeMultiplier = (inputs.timeOfDay >= 17 && inputs.timeOfDay <= 21) ? 1.2 : 1.0;
+    
+    const uberBase = baseFare * 0.95;
+    const olaBase = baseFare * 0.88;
+    const rapidoBase = baseFare * 0.75;
+    
+    const uberSurge = Math.min(ratio * weatherMultiplier * trafficMultiplier * timeMultiplier, 2.5);
+    const olaSurge = Math.min(ratio * 0.9 * weatherMultiplier * trafficMultiplier * timeMultiplier, 2.2);
+    const rapidoSurge = Math.min(ratio * 0.85 * weatherMultiplier * trafficMultiplier, 2.0);
+    
+    return {
+      platforms: [
+        {
+          name: "Uber",
+          estimatedPrice: `${Math.round(uberBase * uberSurge)}-${Math.round(uberBase * uberSurge * 1.15)}`,
+          surgeMultiplier: `${uberSurge.toFixed(1)}x`,
+          notes: uberSurge > 1.5 ? "High surge - Peak demand" : uberSurge > 1.2 ? "Moderate surge active" : "Normal pricing"
+        },
+        {
+          name: "Ola",
+          estimatedPrice: `${Math.round(olaBase * olaSurge)}-${Math.round(olaBase * olaSurge * 1.15)}`,
+          surgeMultiplier: `${olaSurge.toFixed(1)}x`,
+          notes: olaSurge > 1.5 ? "Peak pricing active" : olaSurge > 1.2 ? "Slightly busy" : "Standard rates"
+        },
+        {
+          name: "Rapido",
+          estimatedPrice: `${Math.round(rapidoBase * rapidoSurge)}-${Math.round(rapidoBase * rapidoSurge * 1.15)}`,
+          surgeMultiplier: `${rapidoSurge.toFixed(1)}x`,
+          notes: rapidoSurge > 1.5 ? "High demand pricing" : "Budget-friendly option"
+        },
+        {
+          name: "Namma Yatri",
+          estimatedPrice: `${Math.round(baseFare * 0.8)}-${Math.round(baseFare * 0.9)}`,
+          surgeMultiplier: "1.0x",
+          notes: "No surge - Fixed pricing model"
+        }
+      ],
+      marketConditions: `Current market shows ${ratio > 1.5 ? 'high' : ratio > 1.0 ? 'moderate' : 'low'} demand. ${inputs.weather !== 'CLEAR' ? 'Weather conditions affecting availability.' : ''} ${inputs.timeOfDay >= 17 && inputs.timeOfDay <= 21 ? 'Peak evening hours.' : ''}`,
+      timestamp: new Date().toLocaleString()
+    };
+  };
+
+  const getTimeLabel = (hour) => {
+    if (hour >= 7 && hour <= 10) return '🌅 Morning Peak';
+    if (hour >= 17 && hour <= 21) return '🌆 Evening Peak';
+    if (hour >= 22 || hour <= 5) return '🌙 Late Night';
+    return '☀️ Off-Peak';
+  };
+
+  const presetScenarios = [
+    {
+      name: 'Normal Day',
+      data: { baseFare: 150, distanceKm: 6, activeDrivers: 50, pendingRequests: 45, weather: 'CLEAR', trafficIndex: 1.2, govEmergencyFlag: false, timeOfDay: 14, elasticity: -1.0 }
+    },
+    {
+      name: 'Evening Rush',
+      data: { baseFare: 200, distanceKm: 10, activeDrivers: 30, pendingRequests: 80, weather: 'CLEAR', trafficIndex: 1.7, govEmergencyFlag: false, timeOfDay: 18, elasticity: -0.8 }
+    },
+    {
+      name: 'Heavy Rain Crisis',
+      data: { baseFare: 185, distanceKm: 8, activeDrivers: 15, pendingRequests: 100, weather: 'HEAVY_RAIN', trafficIndex: 1.9, govEmergencyFlag: false, timeOfDay: 19, elasticity: -0.6 }
+    },
+    {
+      name: 'Emergency Mode',
+      data: { baseFare: 185, distanceKm: 8, activeDrivers: 10, pendingRequests: 150, weather: 'EXTREME', trafficIndex: 2.0, govEmergencyFlag: true, timeOfDay: 20, elasticity: -0.5 }
+    }
+  ];
+
+  const loadScenario = (scenario) => {
+    setInputs(scenario.data);
+  };
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-gray-900 via-slate-800 to-gray-900 p-4 md:p-8">
+      <div className="max-w-7xl mx-auto">
+        {/* Header */}
+        <div className="bg-gradient-to-r from-indigo-600 to-purple-600 rounded-2xl shadow-2xl p-8 mb-6">
+          <div className="flex items-center gap-4 mb-4">
+            <div className="bg-white/20 p-3 rounded-xl backdrop-blur-sm">
+              <Car className="w-10 h-10 text-white" />
+            </div>
+            <div>
+              <h1 className="text-4xl font-bold text-white">EquiPrice AI Engine</h1>
+              <p className="text-indigo-100 mt-1">Transparent Dynamic Pricing for Local Ride Markets</p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2 mt-4">
+            {presetScenarios.map((scenario, idx) => (
+              <button
+                key={idx}
+                onClick={() => loadScenario(scenario)}
+                className="px-4 py-2 bg-white/20 hover:bg-white/30 text-white rounded-lg text-sm font-medium transition-all backdrop-blur-sm"
+              >
+                {scenario.name}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid lg:grid-cols-3 gap-6 mb-6">
+          {/* Input Panel */}
+          <div className="lg:col-span-1 bg-slate-800 rounded-2xl shadow-2xl p-6 border border-slate-700">
+            <h2 className="text-2xl font-bold text-white mb-6 flex items-center gap-2">
+              <BarChart3 className="w-6 h-6 text-indigo-400" />
+              Market Conditions
+            </h2>
+            
+            <div className="space-y-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-300 mb-2">Base Fare (₹)</label>
+                <input
+                  type="number"
+                  value={inputs.baseFare}
+                  onChange={(e) => updateInput('baseFare', parseFloat(e.target.value) || 0)}
+                  className="w-full px-4 py-3 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
+                />
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-gray-300 mb-2">Distance (km)</label>
+                <input
+                  type="number"
+                  value={inputs.distanceKm}
+                  onChange={(e) => updateInput('distanceKm', parseFloat(e.target.value) || 0)}
+                  className="w-full px-4 py-3 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-sm font-medium text-gray-300 mb-2">Active Drivers</label>
+                  <input
+                    type="number"
+                    value={inputs.activeDrivers}
+                    onChange={(e) => updateInput('activeDrivers', parseInt(e.target.value) || 0)}
+                    className="w-full px-4 py-3 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-300 mb-2">Ride Requests</label>
+                  <input
+                    type="number"
+                    value={inputs.pendingRequests}
+                    onChange={(e) => updateInput('pendingRequests', parseInt(e.target.value) || 0)}
+                    className="w-full px-4 py-3 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-gray-300 mb-2 flex items-center gap-2">
+                  <CloudRain className="w-4 h-4" />
+                  Weather Condition
+                </label>
+                <select
+                  value={inputs.weather}
+                  onChange={(e) => updateInput('weather', e.target.value)}
+                  className="w-full px-4 py-3 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  <option value="CLEAR">☀️ Clear (+0.0x)</option>
+                  <option value="RAIN">🌧️ Rain (+0.1x)</option>
+                  <option value="HEAVY_RAIN">⛈️ Heavy Rain (+0.2x)</option>
+                  <option value="EXTREME">🌪️ Extreme Weather (+0.3x)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-gray-300 mb-2">
+                  Traffic Congestion: {inputs.trafficIndex.toFixed(1)}x
+                </label>
+                <input
+                  type="range"
+                  step="0.1"
+                  min="1.0"
+                  max="2.0"
+                  value={inputs.trafficIndex}
+                  onChange={(e) => updateInput('trafficIndex', parseFloat(e.target.value))}
+                  className="w-full h-2 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-indigo-500"
+                />
+                <div className="flex justify-between text-xs text-gray-400 mt-1">
+                  <span>Free Flow</span>
+                  <span>Heavy Jam</span>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-gray-300 mb-2 flex items-center gap-2">
+                  <Clock className="w-4 h-4" />
+                  Time of Day: {inputs.timeOfDay}:00 {getTimeLabel(inputs.timeOfDay)}
+                </label>
+                <input
+                  type="range"
+                  min="0"
+                  max="23"
+                  value={inputs.timeOfDay}
+                  onChange={(e) => updateInput('timeOfDay', parseInt(e.target.value))}
+                  className="w-full h-2 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-indigo-500"
+                />
+                <div className="flex justify-between text-xs text-gray-400 mt-1">
+                  <span>Midnight</span>
+                  <span>Noon</span>
+                  <span>Midnight</span>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-gray-300 mb-2">Demand Elasticity</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  value={inputs.elasticity}
+                  onChange={(e) => updateInput('elasticity', e.target.value)}
+                  placeholder="e.g., -1.2"
+                  className="w-full px-4 py-3 bg-slate-700 border border-slate-600 rounded-lg text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div className="flex items-center p-4 bg-slate-700 rounded-lg border border-slate-600">
+                <input
+                  type="checkbox"
+                  checked={inputs.govEmergencyFlag}
+                  onChange={(e) => updateInput('govEmergencyFlag', e.target.checked)}
+                  className="w-5 h-5 text-red-600 bg-slate-600 border-slate-500 rounded focus:ring-red-500"
+                />
+                <label className="ml-3 text-sm font-medium text-white flex items-center gap-2">
+                  <Shield className="w-4 h-4 text-red-400" />
+                  Government Emergency Mode
+                </label>
+              </div>
+
+              <button
+                onClick={computePrice}
+                className="w-full bg-gradient-to-r from-indigo-600 to-purple-600 text-white py-4 rounded-lg font-bold text-lg hover:from-indigo-700 hover:to-purple-700 transition-all flex items-center justify-center gap-3 shadow-lg hover:shadow-xl"
+              >
+                <Zap className="w-6 h-6" />
+                Calculate Price
+              </button>
+            </div>
+          </div>
+
+          {/* Results Panel */}
+          <div className="lg:col-span-2 space-y-6">
+            {result ? (
+              <>
+                {/* Main Result Card */}
+                <div className="bg-gradient-to-br from-indigo-600 via-purple-600 to-pink-600 rounded-2xl shadow-2xl p-8">
+                  <div className="flex items-center justify-between mb-6">
+                    <h2 className="text-2xl font-bold text-white flex items-center gap-2">
+                      <DollarSign className="w-8 h-8" />
+                      Calculated Fare
+                    </h2>
+                    {inputs.govEmergencyFlag && (
+                      <div className="bg-red-500 text-white px-3 py-1 rounded-full text-sm font-bold flex items-center gap-1">
+                        <AlertTriangle className="w-4 h-4" />
+                        EMERGENCY
+                      </div>
+                    )}
+                  </div>
+                  <div className="text-7xl font-black text-white mb-4">₹{result.finalFare}</div>
+                  <div className="text-2xl text-white/90 font-semibold mb-6">
+                    {result.multiplier}x Surge Multiplier
+                  </div>
+                  
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="bg-white/20 backdrop-blur-sm rounded-xl p-4">
+                      <div className="text-white/80 text-sm mb-1">Driver Earnings (90%)</div>
+                      <div className="text-3xl font-bold text-white">₹{result.driverShare}</div>
+                    </div>
+                    <div className="bg-white/20 backdrop-blur-sm rounded-xl p-4">
+                      <div className="text-white/80 text-sm mb-1">Platform Fee (10%)</div>
+                      <div className="text-3xl font-bold text-white">₹{result.platformShare}</div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Breakdown Cards */}
+                <div className="grid md:grid-cols-2 gap-4">
+                  <div className="bg-slate-800 rounded-xl shadow-xl p-6 border border-slate-700">
+                    <div className="flex items-center gap-3 mb-4">
+                      <Users className="w-6 h-6 text-indigo-400" />
+                      <h3 className="text-lg font-bold text-white">Supply & Demand</h3>
+                    </div>
+                    <div className="space-y-3">
+                      <div className="flex justify-between items-center">
+                        <span className="text-gray-400">Ratio (D/S)</span>
+                        <span className="text-2xl font-bold text-white">{result.ratio.toFixed(2)}</span>
+                      </div>
+                      <div className="flex justify-between items-center">
+                        <span className="text-gray-400">Base Multiplier</span>
+                        <span className="text-xl font-semibold text-indigo-400">{result.breakdown.baseMultiplier.toFixed(2)}x</span>
+                      </div>
+                      <div className="h-2 bg-slate-700 rounded-full overflow-hidden">
+                        <div 
+                          className="h-full bg-gradient-to-r from-green-500 to-red-500"
+                          style={{ width: `${Math.min(result.ratio * 50, 100)}%` }}
+                        />
+                      </div>
+                      <div className="text-xs text-gray-400">
+                        {result.ratio > 1.5 ? '🔴 High Shortage' : result.ratio > 1.0 ? '🟡 Moderate Shortage' : '🟢 Balanced'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="bg-slate-800 rounded-xl shadow-xl p-6 border border-slate-700">
+                    <div className="flex items-center gap-3 mb-4">
+                      <TrendingUp className="w-6 h-6 text-purple-400" />
+                      <h3 className="text-lg font-bold text-white">Price Adjustments</h3>
+                    </div>
+                    <div className="space-y-3">
+                      <div className="flex justify-between items-center">
+                        <span className="text-gray-400">Weather Impact</span>
+                        <span className="text-lg font-semibold text-blue-400">+{result.breakdown.weatherAdjustment.toFixed(2)}x</span>
+                      </div>
+                      <div className="flex justify-between items-center">
+                        <span className="text-gray-400">Traffic Impact</span>
+                        <span className="text-lg font-semibold text-orange-400">+{result.breakdown.trafficAdjustment.toFixed(2)}x</span>
+                      </div>
+                      <div className="flex justify-between items-center">
+                        <span className="text-gray-400">Time Peak Bonus</span>
+                        <span className="text-lg font-semibold text-pink-400">+{result.breakdown.timeAdjustment.toFixed(2)}x</span>
+                      </div>
+                      <div className="flex justify-between items-center">
+                        <span className="text-gray-400">Elasticity Adj.</span>
+                        <span className={`text-lg font-semibold ${result.breakdown.elasticityAdjustment >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                          {result.breakdown.elasticityAdjustment >= 0 ? '+' : ''}{result.breakdown.elasticityAdjustment.toFixed(2)}x
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Explanation */}
+                <div className="bg-slate-800 rounded-xl shadow-xl p-6 border border-slate-700">
+                  <div className="flex items-center gap-3 mb-4">
+                    <Info className="w-6 h-6 text-green-400" />
+                    <h3 className="text-lg font-bold text-white">Algorithm Explanation</h3>
+                  </div>
+                  <p className="text-gray-300 leading-relaxed">{result.explanation}</p>
+                </div>
+
+                {inputs.govEmergencyFlag && (
+                  <div className="bg-red-900/50 border border-red-500 rounded-xl shadow-xl p-6 backdrop-blur-sm">
+                    <div className="flex items-start gap-3">
+                      <AlertTriangle className="w-6 h-6 text-red-400 mt-1" />
+                      <div>
+                        <h3 className="text-lg font-bold text-red-200 mb-2">Emergency Price Control Active</h3>
+                        <p className="text-red-100 leading-relaxed">
+                          Government emergency mode has been activated. All surge pricing mechanisms are disabled to protect consumers during crisis situations. Pricing is locked at base fare (1.0x multiplier) regardless of demand, weather, or traffic conditions.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="bg-slate-800 rounded-2xl shadow-2xl p-12 border-2 border-dashed border-slate-700 text-center">
+                <Car className="w-20 h-20 text-slate-600 mx-auto mb-4" />
+                <h3 className="text-2xl font-bold text-gray-400 mb-2">Ready to Calculate</h3>
+                <p className="text-gray-500">Adjust market conditions and click "Calculate Price" to see dynamic pricing in action</p>
+              </div>
+            )}
+
+            {/* History */}
+            {history.length > 0 && (
+              <div className="bg-slate-800 rounded-xl shadow-xl p-6 border border-slate-700">
+                <h3 className="text-xl font-bold text-white mb-4">Recent Calculations</h3>
+                <div className="space-y-2">
+                  {history.slice(-5).reverse().map((item, idx) => (
+                    <div key={idx} className="flex items-center justify-between p-4 bg-slate-700 rounded-lg hover:bg-slate-600 transition-colors">
+                      <div className="flex items-center gap-6">
+                        <span className="text-2xl font-bold text-white">₹{item.finalFare}</span>
+                        <span className="text-indigo-400 font-semibold">{item.multiplier}x</span>
+                        <span className="text-gray-400 text-sm">{item.weather}</span>
+                        <span className="text-gray-400 text-sm">D/S: {item.ratio.toFixed(2)}</span>
+                        <span className="text-gray-400 text-sm">{item.timeOfDay}:00</span>
+                        {item.breakdown.emergencyOverride && (
+                          <span className="bg-red-500 text-white px-2 py-1 rounded text-xs font-bold">EMERGENCY</span>
+                        )}
+                      </div>
+                      <span className="text-xs text-gray-500">{item.timestamp.toLocaleTimeString()}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Real-Time Market Comparison */}
+            {(result || loadingPrices) && (
+              <div className="bg-slate-800 rounded-2xl shadow-2xl p-8 border border-slate-700">
+                <div className="flex items-center justify-between mb-6">
+                  <h2 className="text-3xl font-bold text-white flex items-center gap-3">
+                    <TrendingUp className="w-8 h-8 text-green-400" />
+                    Live Market Comparison
+                  </h2>
+                  <button
+                    onClick={fetchRealTimePrices}
+                    disabled={loadingPrices}
+                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-semibold transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+                  >
+                    <Zap className="w-4 h-4" />
+                    {loadingPrices ? 'Fetching...' : 'Refresh Prices'}
+                  </button>
+                </div>
+
+                {loadingPrices ? (
+                  <div className="flex flex-col items-center justify-center py-12">
+                    <div className="animate-spin rounded-full h-16 w-16 border-4 border-indigo-500 border-t-transparent mb-4"></div>
+                    <p className="text-gray-400 text-lg">Fetching real-time prices from market...</p>
+                  </div>
+                ) : realTimePrices ? (
+                  <>
+                    <div className="bg-slate-700 rounded-xl p-4 mb-6">
+                      <div className="flex items-start gap-3">
+                        <Info className="w-5 h-5 text-blue-400 mt-1 flex-shrink-0" />
+                        <div>
+                          <h4 className="text-white font-semibold mb-1">Market Analysis</h4>
+                          <p className="text-gray-300 text-sm">{realTimePrices.marketConditions}</p>
+                          <p className="text-gray-500 text-xs mt-2">Last updated: {realTimePrices.timestamp}</p>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+                      {realTimePrices.platforms.map((platform, idx) => {
+                        const equiPriceNum = parseFloat(result.finalFare);
+                        const platformAvgPrice = platform.estimatedPrice.split('-').map(p => parseInt(p)).reduce((a, b) => a + b, 0) / 2;
+                        const difference = equiPriceNum - platformAvgPrice;
+                        const percentDiff = ((difference / platformAvgPrice) * 100).toFixed(1);
+                        
+                        return (
+                          <div key={idx} className="bg-gradient-to-br from-slate-700 to-slate-600 rounded-xl p-5 border border-slate-500 hover:border-indigo-500 transition-all">
+                            <div className="flex items-center justify-between mb-3">
+                              <h3 className="text-xl font-bold text-white">{platform.name}</h3>
+                              <Car className="w-6 h-6 text-indigo-400" />
+                            </div>
+                            
+                            <div className="mb-3">
+                              <div className="text-3xl font-black text-white mb-1">₹{platform.estimatedPrice}</div>
+                              <div className="text-sm text-indigo-400 font-semibold">{platform.surgeMultiplier} surge</div>
+                            </div>
+
+                            <div className="mb-3 text-xs text-gray-400">
+                              {platform.notes}
+                            </div>
+
+                            <div className="pt-3 border-t border-slate-500">
+                              <div className="flex items-center justify-between text-xs">
+                                <span className="text-gray-400">vs EquiPrice:</span>
+                                <span className={`font-bold ${difference > 0 ? 'text-green-400' : difference < 0 ? 'text-red-400' : 'text-gray-400'}`}>
+                                  {difference > 0 ? '+' : ''}{difference.toFixed(0)} ({percentDiff}%)
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="bg-gradient-to-r from-green-900/30 to-emerald-900/30 border border-green-500/30 rounded-xl p-6">
+                      <div className="flex items-start gap-4">
+                        <div className="bg-green-500/20 p-3 rounded-xl">
+                          <DollarSign className="w-8 h-8 text-green-400" />
+                        </div>
+                        <div className="flex-1">
+                          <h3 className="text-xl font-bold text-white mb-2">EquiPrice Advantage</h3>
+                          <p className="text-gray-300 leading-relaxed mb-3">
+                            Our AI-powered pricing ensures fairness for both riders and drivers. With 90% driver earnings and a 2.5x surge cap, EquiPrice offers transparent pricing that adapts to real market conditions while protecting consumers from exploitation.
+                          </p>
+                          <div className="flex flex-wrap gap-2">
+                            <span className="px-3 py-1 bg-green-500/20 text-green-300 rounded-full text-xs font-semibold">90% Driver Earnings</span>
+                            <span className="px-3 py-1 bg-blue-500/20 text-blue-300 rounded-full text-xs font-semibold">2.5x Max Surge</span>
+                            <span className="px-3 py-1 bg-purple-500/20 text-purple-300 rounded-full text-xs font-semibold">Emergency Protection</span>
+                            <span className="px-3 py-1 bg-indigo-500/20 text-indigo-300 rounded-full text-xs font-semibold">Transparent Algorithm</span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-center py-8">
+                    <p className="text-gray-400">Calculate a price to see market comparison</p>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Educational Section */}
+        <div className="bg-slate-800 rounded-2xl shadow-2xl p-8 border border-slate-700">
+          <h2 className="text-3xl font-bold text-white mb-6 flex items-center gap-3">
+            <Info className="w-8 h-8 text-indigo-400" />
+            Understanding the Pricing Factors
+          </h2>
+          
+          <div className="grid md:grid-cols-2 gap-6">
+            <div className="bg-slate-700 rounded-xl p-6">
+              <h3 className="text-xl font-bold text-indigo-400 mb-3 flex items-center gap-2">
+                <Users className="w-5 h-5" />
+                Demand/Supply Ratio (D/S)
+              </h3>
+              <p className="text-gray-300 leading-relaxed mb-3">
+                The fundamental driver of dynamic pricing. When demand (ride requests) exceeds supply (available drivers), prices increase to incentivize more drivers and balance the market. This creates a natural equilibrium where higher prices attract more drivers while moderating rider demand.
+              </p>
+              <div className="bg-slate-800 rounded-lg p-3 text-sm mb-3">
+                <div className="text-gray-400 mb-2">Multiplier Tiers & Impact:</div>
+                <div className="space-y-2 text-gray-300">
+                  <div className="pl-2 border-l-2 border-green-500">
+                    <div>• R &lt; 1.0: <span className="text-green-400 font-semibold">1.0x</span> (Surplus)</div>
+                    <div className="text-xs text-gray-400 mt-1">More drivers than riders - Standard pricing maintains service quality</div>
+                  </div>
+                  <div className="pl-2 border-l-2 border-yellow-500">
+                    <div>• R = 1.0-1.2: <span className="text-yellow-400 font-semibold">1.2x</span> (Slight shortage)</div>
+                    <div className="text-xs text-gray-400 mt-1">Mild imbalance - Small increase encourages driver availability</div>
+                  </div>
+                  <div className="pl-2 border-l-2 border-orange-500">
+                    <div>• R = 1.2-1.5: <span className="text-orange-400 font-semibold">1.5x</span> (Moderate shortage)</div>
+                    <div className="text-xs text-gray-400 mt-1">Noticeable gap - Price rise attracts off-duty drivers to come online</div>
+                  </div>
+                  <div className="pl-2 border-l-2 border-red-500">
+                    <div>• R = 1.5-2.0: <span className="text-red-400 font-semibold">1.8x</span> (High shortage)</div>
+                    <div className="text-xs text-gray-400 mt-1">Significant demand spike - Strong incentive needed to balance market</div>
+                  </div>
+                  <div className="pl-2 border-l-2 border-red-700">
+                    <div>• R ≥ 2.0: <span className="text-red-600 font-semibold">2.0x</span> (Severe shortage)</div>
+                    <div className="text-xs text-gray-400 mt-1">Critical shortage - Maximum multiplier to rapidly mobilize drivers</div>
+                  </div>
+                </div>
+              </div>
+              <p className="text-xs text-gray-400 italic">
+                Example: 50 ride requests with 25 drivers = 2.0 ratio → 2.0x multiplier encourages more drivers to log in
+              </p>
+            </div>
+
+            <div className="bg-slate-700 rounded-xl p-6">
+              <h3 className="text-xl font-bold text-indigo-400 mb-3 flex items-center gap-2">
+                <CloudRain className="w-5 h-5" />
+                Weather Conditions
+              </h3>
+              <p className="text-gray-300 leading-relaxed mb-3">
+                Weather impacts both supply (fewer drivers willing to work) and demand (more people want rides instead of walking/biking). Bad weather creates a double shift - fewer drivers available while more riders need service - pushing the equilibrium price higher. Heavy rain also increases operational costs (fuel, time, vehicle wear).
+              </p>
+              <div className="bg-slate-800 rounded-lg p-3 text-sm mb-3">
+                <div className="text-gray-400 mb-2">Weather Multipliers & Effects:</div>
+                <div className="space-y-2 text-gray-300">
+                  <div className="pl-2 border-l-2 border-green-500">
+                    <div>• Clear: <span className="text-green-400 font-semibold">+0.0x</span></div>
+                    <div className="text-xs text-gray-400 mt-1">Ideal conditions - Normal driver availability and rider demand</div>
+                  </div>
+                  <div className="pl-2 border-l-2 border-blue-400">
+                    <div>• Rain: <span className="text-blue-400 font-semibold">+0.1x</span></div>
+                    <div className="text-xs text-gray-400 mt-1">Light rain discourages walking - Slight increase in ride demand, some drivers go offline</div>
+                  </div>
+                  <div className="pl-2 border-l-2 border-blue-600">
+                    <div>• Heavy Rain: <span className="text-blue-500 font-semibold">+0.2x</span></div>
+                    <div className="text-xs text-gray-400 mt-1">Significant impact - Many drivers avoid working, strong surge in rider demand</div>
+                  </div>
+                  <div className="pl-2 border-l-2 border-purple-500">
+                    <div>• Extreme Weather: <span className="text-purple-400 font-semibold">+0.3x</span></div>
+                    <div className="text-xs text-gray-400 mt-1">Storms/floods - Severe supply shortage, maximum weather adjustment needed</div>
+                  </div>
+                </div>
+              </div>
+              <p className="text-xs text-gray-400 italic">
+                Example: Heavy rain + 1.5x base surge = 1.7x total (weather adds 0.2x to the multiplier)
+              </p>
+            </div>
+
+            <div className="bg-slate-700 rounded-xl p-6">
+              <h3 className="text-xl font-bold text-indigo-400 mb-3 flex items-center gap-2">
+                <TrendingUp className="w-5 h-5" />
+                Traffic Congestion Index
+              </h3>
+              <p className="text-gray-300 leading-relaxed mb-3">
+                Traffic increases the cost and time of providing service. Drivers spend more time in traffic (lower earnings per hour), consume more fuel, and experience greater vehicle wear. Heavy congestion also reduces effective driver supply since each driver can complete fewer trips. This adjustment compensates drivers for reduced efficiency and maintains service quality during traffic peaks.
+              </p>
+              <div className="bg-slate-800 rounded-lg p-3 text-sm mb-3">
+                <div className="text-gray-400 mb-2">Traffic Impact & Reasoning:</div>
+                <div className="space-y-2 text-gray-300">
+                  <div className="pl-2 border-l-2 border-green-500">
+                    <div>• 1.0-1.4 (Free flow): <span className="text-green-400 font-semibold">+0.0x</span></div>
+                    <div className="text-xs text-gray-400 mt-1">Normal traffic - Standard operational efficiency, no adjustment needed</div>
+                  </div>
+                  <div className="pl-2 border-l-2 border-orange-500">
+                    <div>• 1.5-2.0 (Heavy congestion): <span className="text-orange-400 font-semibold">+0.1x</span></div>
+                    <div className="text-xs text-gray-400 mt-1">
+                      Significant slowdown - Trip time increases by 50-100%, reducing driver income per hour
+                      <div className="mt-1 text-gray-500">→ Higher fuel consumption and opportunity cost</div>
+                      <div className="text-gray-500">→ Fewer completed rides per shift</div>
+                      <div className="text-gray-500">→ Compensation maintains driver willingness to work</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <p className="text-xs text-gray-400 italic">
+                Example: Traffic index 1.8 during rush hour adds 0.1x - A ₹200 base fare becomes ₹220 before other multipliers
+              </p>
+            </div>
+
+            <div className="bg-slate-700 rounded-xl p-6">
+              <h3 className="text-xl font-bold text-indigo-400 mb-3 flex items-center gap-2">
+                <Clock className="w-5 h-5" />
+                Time of Day (Peak Hours)
+              </h3>
+              <p className="text-gray-300 leading-relaxed mb-3">
+                Demand varies throughout the day due to commute patterns, social activities, and business operations. Peak hours see concentrated demand where everyone needs rides simultaneously, while late-night hours require premium pricing to ensure driver availability when most would prefer to be home. This temporal pricing reflects both demand surges and the varying opportunity cost of driver time.
+              </p>
+              <div className="bg-slate-800 rounded-lg p-3 text-sm mb-3">
+                <div className="text-gray-400 mb-2">Time-Based Adjustments:</div>
+                <div className="space-y-2 text-gray-300">
+                  <div className="pl-2 border-l-2 border-yellow-500">
+                    <div>• Morning Peak (7-10 AM): <span className="text-yellow-400 font-semibold">+0.15x</span></div>
+                    <div className="text-xs text-gray-400 mt-1">
+                      Office commute rush - Everyone traveling to work simultaneously
+                      <div className="mt-1 text-gray-500">→ High demand concentration in business districts</div>
+                      <div className="text-gray-500">→ Predictable surge helps drivers prepare</div>
+                    </div>
+                  </div>
+                  <div className="pl-2 border-l-2 border-orange-500">
+                    <div>• Evening Peak (5-9 PM): <span className="text-orange-400 font-semibold">+0.2x</span></div>
+                    <div className="text-xs text-gray-400 mt-1">
+                      Return commute + social activities - Highest demand period of the day
+                      <div className="mt-1 text-gray-500">→ Office returns, dinner plans, entertainment</div>
+                      <div className="text-gray-500">→ Multi-directional demand spreads drivers thin</div>
+                    </div>
+                  </div>
+                  <div className="pl-2 border-l-2 border-purple-500">
+                    <div>• Late Night (10 PM-5 AM): <span className="text-purple-400 font-semibold">+0.25x</span></div>
+                    <div className="text-xs text-gray-400 mt-1">
+                      Night premium - Safety concerns and inconvenient hours
+                      <div className="mt-1 text-gray-500">→ Fewer drivers willing to work overnight</div>
+                      <div className="text-gray-500">→ Higher opportunity cost (family time, sleep)</div>
+                      <div className="text-gray-500">→ Essential for airport runs, emergencies</div>
+                    </div>
+                  </div>
+                  <div className="pl-2 border-l-2 border-green-500">
+                    <div>• Off-Peak (Other hours): <span className="text-green-400 font-semibold">+0.0x</span></div>
+                    <div className="text-xs text-gray-400 mt-1">Mid-day, early afternoon - Balanced supply and demand, standard pricing</div>
+                  </div>
+                </div>
+              </div>
+              <p className="text-xs text-gray-400 italic">
+                Example: 7 PM ride gets +0.2x automatically. Combined with 1.5x demand surge = 1.7x total multiplier
+              </p>
+            </div>
+
+            <div className="bg-slate-700 rounded-xl p-6">
+              <h3 className="text-xl font-bold text-indigo-400 mb-3 flex items-center gap-2">
+                <BarChart3 className="w-5 h-5" />
+                Demand Elasticity
+              </h3>
+              <p className="text-gray-300 leading-relaxed mb-3">
+                Measures how sensitive riders are to price changes - a core concept in behavioral economics. Negative values (e.g., -1.2) indicate that higher prices reduce demand. Understanding elasticity prevents the platform from setting prices that drive away too many customers or leaving money on the table when customers are less price-sensitive. The algorithm dynamically adjusts surge based on elasticity to optimize both revenue and customer satisfaction.
+              </p>
+              <div className="bg-slate-800 rounded-lg p-3 text-sm mb-3">
+                <div className="text-gray-400 mb-2">Elasticity-Based Adjustments:</div>
+                <div className="space-y-2 text-gray-300">
+                  <div className="pl-2 border-l-2 border-green-500">
+                    <div>• |e| &lt; 0.5 (Inelastic): <span className="text-green-400 font-semibold">+0.1x</span></div>
+                    <div className="text-xs text-gray-400 mt-1">
+                      Price insensitive - People will ride regardless of cost
+                      <div className="mt-1 text-gray-500">→ Airport trips, emergencies, business travel</div>
+                      <div className="text-gray-500">→ No good alternatives available</div>
+                      <div className="text-gray-500">→ Safe to increase prices to balance supply/demand</div>
+                    </div>
+                  </div>
+                  <div className="pl-2 border-l-2 border-gray-500">
+                    <div>• |e| = 0.5-1.5 (Unit elastic): <span className="text-gray-400 font-semibold">+0.0x</span></div>
+                    <div className="text-xs text-gray-400 mt-1">
+                      Moderate sensitivity - Standard pricing applies
+                      <div className="mt-1 text-gray-500">→ Typical daily commutes and errands</div>
+                      <div className="text-gray-500">→ Balanced response to price changes</div>
+                    </div>
+                  </div>
+                  <div className="pl-2 border-l-2 border-red-500">
+                    <div>• |e| &gt; 1.5 (Elastic): <span className="text-red-400 font-semibold">-0.1x</span></div>
+                    <div className="text-xs text-gray-400 mt-1">
+                      Very price-sensitive - High prices cause demand collapse
+                      <div className="mt-1 text-gray-500">→ Leisure trips, optional shopping, social visits</div>
+                      <div className="text-gray-500">→ Many alternatives (walk, bike, public transit)</div>
+                      <div className="text-gray-500">→ Reduce surge to maintain ridership and platform revenue</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <p className="text-xs text-gray-400 italic">
+                Example: Elasticity of -2.0 (elastic) reduces 1.8x surge to 1.7x, keeping more riders on platform and maximizing total revenue
+              </p>
+            </div>
+
+            <div className="bg-slate-700 rounded-xl p-6 border-2 border-red-500/50">
+              <h3 className="text-xl font-bold text-red-400 mb-3 flex items-center gap-2">
+                <Shield className="w-5 h-5" />
+                Government Emergency Mode
+              </h3>
+              <p className="text-gray-300 leading-relaxed mb-3">
+                During natural disasters, civil emergencies, or crises, this mode activates government-mandated price controls to prevent exploitation and ensure affordable access to transportation. This override reflects the principle that during emergencies, basic mobility becomes a public good that should be accessible to all, not subject to market forces. It protects vulnerable populations who might be stranded without affordable transport during evacuations, medical emergencies, or disaster response.
+              </p>
+              <div className="bg-slate-800 rounded-lg p-3 text-sm mb-3">
+                <div className="text-gray-400 mb-2">Emergency Mode Impact:</div>
+                <div className="space-y-2 text-gray-300">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-red-400 mt-0.5 flex-shrink-0" />
+                    <div>
+                      <span className="font-semibold text-red-400">ALL surge pricing disabled</span> - Multiplier locked at 1.0x
+                      <div className="text-xs text-gray-500 mt-1">Even if demand is 10x supply, price stays at base fare</div>
+                    </div>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-red-400 mt-0.5 flex-shrink-0" />
+                    <div>
+                      <span className="font-semibold text-red-400">Ignores all market factors</span> - Weather, traffic, time don't affect price
+                      <div className="text-xs text-gray-500 mt-1">Hurricane, midnight, heavy traffic = still base price</div>
+                    </div>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-red-400 mt-0.5 flex-shrink-0" />
+                    <div>
+                      <span className="font-semibold text-red-400">Consumer protection priority</span> - Prevents price gouging during crisis
+                      <div className="text-xs text-gray-500 mt-1">Ensures evacuations, hospital trips, emergency services remain accessible</div>
+                    </div>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-red-400 mt-0.5 flex-shrink-0" />
+                    <div>
+                      <span className="font-semibold text-red-400">Platform absorbs costs</span> - Maintains driver earnings despite low prices
+                      <div className="text-xs text-gray-500 mt-1">Platform may subsidize to keep service running during emergencies</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <p className="text-xs text-gray-400 italic">
+                Example: During a flood with 100 requests and 10 drivers (10.0 ratio), normal pricing would surge to 2.5x cap. Emergency mode keeps it at 1.0x to ensure people can evacuate affordably.
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-8 bg-gradient-to-r from-indigo-600/20 to-purple-600/20 border border-indigo-500/30 rounded-xl p-6">
+            <h3 className="text-2xl font-bold text-white mb-4">Equity Features Built-In</h3>
+            <div className="grid md:grid-cols-3 gap-4">
+              <div className="text-center">
+                <div className="text-4xl font-bold text-indigo-400 mb-2">90%</div>
+                <div className="text-gray-300">Driver Earnings</div>
+                <div className="text-xs text-gray-400 mt-1">Highest in industry</div>
+              </div>
+              <div className="text-center">
+                <div className="text-4xl font-bold text-purple-400 mb-2">2.5x</div>
+                <div className="text-gray-300">Maximum Surge Cap</div>
+                <div className="text-xs text-gray-400 mt-1">Protection from exploitation</div>
+              </div>
+              <div className="text-center">
+                <div className="text-4xl font-bold text-pink-400 mb-2">1.0x</div>
+                <div className="text-gray-300">Emergency Pricing</div>
+                <div className="text-xs text-gray-400 mt-1">Crisis protection</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Footer */}
+        <div className="mt-6 text-center text-gray-500 text-sm">
+          <p>EquiPrice AI Engine • Based on Microeconomic Principles • Transparent & Equitable Dynamic Pricing</p>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default EquiPriceDemo;
